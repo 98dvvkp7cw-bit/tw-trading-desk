@@ -1,0 +1,77 @@
+name: 台股交易台資料更新
+
+# 盤中：每 15 分鐘更新新聞、國際行情、加權 5 分 K（quick）
+# 盤後：抓全部資料集並自動回補缺漏（daily）
+# 時間為 UTC（台灣時間 −8 小時）
+on:
+  schedule:
+    - cron: "*/15 1-5 * * 1-5"     # 台灣 09:00–13:59 日盤
+    - cron: "*/30 7-20 * * 1-5"    # 台灣 15:00–04:59 夜盤
+    - cron: "37 7,9,13 * * 1-5"    # 台灣 15:37 期貨選擇權、17:37 法人、21:37 融資融券
+    - cron: "17 22 * * 0-4"        # 台灣 06:17 夜盤結束後
+    - cron: "13 2 * * 6"           # 台灣週六 10:13 集保股權分散表
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "quick / daily / build"
+        default: daily
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: tw-trading-desk
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 決定模式
+        id: mode
+        run: |
+          if [ -n "${{ github.event.inputs.mode }}" ]; then m="${{ github.event.inputs.mode }}";
+          elif [ "${{ github.event.schedule }}" = "*/15 1-5 * * 1-5" ] || [ "${{ github.event.schedule }}" = "*/30 7-20 * * 1-5" ]; then m=quick;
+          else m=daily; fi
+          echo "mode=$m" >> "$GITHUB_OUTPUT"
+          echo "模式：$m"
+
+      - name: 還原歷史資料（store）
+        uses: actions/cache/restore@v4
+        with:
+          path: store
+          key: twd-store-${{ github.run_id }}
+          restore-keys: twd-store-
+
+      - name: 抓取與產出
+        run: python3 scripts/run.py ${{ steps.mode.outputs.mode }}
+
+      - name: 保存歷史資料（只在 daily）
+        if: always() && steps.mode.outputs.mode != 'quick'
+        uses: actions/cache/save@v4
+        with:
+          path: store
+          key: twd-store-${{ github.run_id }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
